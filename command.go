@@ -1,122 +1,58 @@
+// Package command provides find, which outputs the paths of a directory tree.
 package command
 
 import (
 	"context"
-	"io/fs"
-	"path/filepath"
-	"strings"
+	"math"
 
 	gloo "github.com/gloo-foo/framework"
+	"github.com/gloo-foo/framework/patterns"
 	"github.com/spf13/afero"
 )
 
-// Find returns a Source that walks the tree rooted at root on the configured
-// filesystem and emits the path of every entry that passes the active filters.
+const (
+	// ErrName is the error of a run whose FindName is not a valid pattern.
+	ErrName gloo.Error = "find: invalid name pattern"
+	// ErrType is the error of a run whose FindType is not one of the constants.
+	ErrType gloo.Error = "find: unknown type"
+	// ErrMaxDepth is the error of a run whose FindMaxDepth is negative.
+	ErrMaxDepth gloo.Error = "find: the maximum depth is negative"
+)
+
+// Find is a source of the paths of root and of everything below it, as GNU find is.
 //
-// Options (each folded into the run's flags):
-//   - FindFs{Fs: fs}:     filesystem to walk (default: the OS filesystem)
-//   - FindName(glob):     keep entries whose base name matches glob (GNU -name)
-//   - FindType("f"/"d"):  keep only files or only directories (GNU -type)
-//   - FindMaxDepth(n):    descend at most n levels below the root (GNU -maxdepth)
-func Find(root gloo.File, opts ...any) gloo.Source[[]byte] {
-	return findSource{root: root, cfg: fold(opts)}
-}
-
-// findSource is an immutable Source: a root path plus the resolved flags. Value
-// receiver throughout — it carries no mutable state.
-type findSource struct {
-	root gloo.File
-	cfg  flags
-}
-
-// Stream walks the tree and emits each matching path. Walk errors on individual
-// entries are skipped (GNU find reports and continues); a fatal walk error is
-// forwarded downstream.
-func (s findSource) Stream(ctx context.Context) gloo.Stream[[]byte] {
-	return gloo.Generate(ctx, func(_ context.Context, send func([]byte) bool, sendErr func(error)) {
-		if err := afero.Walk(s.cfg.fs, string(s.root), s.visit(send)); err != nil {
-			sendErr(err)
-		}
-	})
-}
-
-// visit builds the afero.WalkFunc for one walk: it applies the active filters to
-// each entry and emits the path of those that pass.
-func (s findSource) visit(send func([]byte) bool) filepath.WalkFunc {
-	return func(path string, info fs.FileInfo, err error) error {
-		if err == nil {
-			return s.handle(path, info, send)
-		}
-		// An error on the root is fatal: there is nothing to walk, so surface it
-		// (afero.Walk returns whatever we return here). An error on a deeper
-		// entry is non-fatal — GNU find reports it and keeps walking — so we skip
-		// just that entry by returning nil.
-		if path == string(s.root) {
-			return err
-		}
-		return nil
+//   - F1: A path is the path of its directory, a separator and its name. The first path
+//     is root as it was given.
+//   - F2: A directory comes before its entries. The entries of one directory are in the
+//     byte order of their names.
+//   - F3: FindName (-name) selects the paths whose last name matches the pattern.
+//     FindType (-type) selects one kind. FindMaxDepth (-maxdepth) selects the paths at
+//     most that number of steps below root. A path must pass each of them.
+//   - F4: A symbolic link is a path of its own, and find does not go through it.
+//   - F5: A directory that find cannot read does not stop the run. Its error comes after
+//     the last path.
+//   - F6: A wrong option fails with ErrName, ErrType or ErrMaxDepth, and the run has no
+//     paths.
+func Find(root gloo.File, options ...Option) gloo.Source[[]byte] {
+	return source{
+		root:     root,
+		settings: gloo.Configure(Settings{fs: afero.NewOsFs(), maxDepth: math.MaxInt}, options...),
 	}
 }
 
-// handle applies the depth and filter rules to one readable entry, emitting its
-// path when it passes. It returns the WalkFunc control value: filepath.SkipDir
-// to stop descending a directory that lies past the depth limit, otherwise nil
-// (a non-directory past the limit is simply not emitted; the walk continues).
-func (s findSource) handle(path string, info fs.FileInfo, send func([]byte) bool) error {
-	within := s.withinDepth(path)
-	if !within && info.IsDir() {
-		return filepath.SkipDir
-	}
-	if within && s.cfg.keeps(info) {
-		send([]byte(path))
-	}
-	return nil
+// source is the stream of one [Find] call. It is a value, so it can run again.
+type source struct {
+	root     gloo.File
+	settings Settings
 }
 
-// withinDepth reports whether path lies at or above the configured -maxdepth
-// limit. An unlimited walk admits every entry.
-func (s findSource) withinDepth(path string) bool {
-	if s.cfg.maxDepth == unlimitedDepth {
-		return true
+// Stream starts the walk.
+func (s source) Stream(ctx context.Context) gloo.Stream[[]byte] {
+	if err := s.settings.validate(); err != nil {
+		return patterns.Fail[[]byte](err).Execute(ctx, gloo.StreamOf[[]byte]())
 	}
-	return depth(s.root, gloo.File(path)) <= int(s.cfg.maxDepth)
-}
-
-// keeps reports whether an entry survives the type and name filters.
-func (c flags) keeps(info fs.FileInfo) bool {
-	return c.typeFilter.accepts(info) && c.name.matches(info.Name())
-}
-
-// accepts reports whether info's kind satisfies the type filter.
-func (t FindType) accepts(info fs.FileInfo) bool {
-	switch t {
-	case FindTypeFile:
-		return !info.IsDir()
-	case FindTypeDir:
-		return info.IsDir()
-	default: // no restriction (the empty pattern, or an unknown -type value)
-		return true
-	}
-}
-
-// matches reports whether base satisfies the name glob. The empty pattern
-// matches everything. A malformed pattern matches nothing (filepath.Match's
-// ErrBadPattern is treated as no match, like GNU find ignoring it).
-func (n FindName) matches(base string) bool {
-	if n == "" {
-		return true
-	}
-	ok, _ := filepath.Match(string(n), base)
-	return ok
-}
-
-// depth counts how many levels path lies below root. The root is depth 0, a
-// direct child is depth 1, and so on.
-func depth(root, path gloo.File) int {
-	rel := strings.TrimPrefix(string(path), string(root))
-	rel = strings.TrimPrefix(rel, string(filepath.Separator))
-	if rel == "" {
-		return 0
-	}
-	return strings.Count(rel, string(filepath.Separator)) + 1
+	walk := gloo.Walk{Fs: s.settings.fs, Root: s.root, Descend: s.settings.isAboveLimit}
+	return gloo.From(ctx, walk, patterns.FilterMap(func(entry gloo.Entry) ([]byte, bool, error) {
+		return []byte(entry.Path), s.settings.selects(entry), nil
+	}))
 }

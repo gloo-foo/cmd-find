@@ -12,7 +12,12 @@ import (
 
 // Find walks the tree rooted at root and emits every matching path; see the
 // command package for the option set.
-func Find(root gloo.File, opts ...any) gloo.Source[[]byte] { return command.Find(root, opts...) }
+func Find(root gloo.File, options ...Option) gloo.Source[[]byte] {
+	return command.Find(root, options...)
+}
+
+// Option is one setting of [Find].
+type Option = command.Option
 
 // Fs injects the filesystem to walk (the dependency-injection seam).
 type Fs = command.FindFs
@@ -28,3 +33,9 @@ const TypeFile = command.FindTypeFile
 
 // TypeDir keeps only directories (-type d).
 const TypeDir = command.FindTypeDir
+
+// Type is a kind of path (-type).
+type Type = command.FindType
+
+// TypeLink keeps only symbolic links (-type l).
+const TypeLink = command.FindTypeLink

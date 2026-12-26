@@ -83,3 +83,8 @@ func TestAlias_MaxDepthLimitsDescent(t *testing.T) {
 	got := run(t, find.Find("/root", find.Fs{Fs: tree(t)}, find.MaxDepth(1)))
 	assertPaths(t, got, []string{"/root", "/root/a.txt", "/root/keep.go", "/root/sub"})
 }
+
+func TestAlias_TypeLinkKeepsOnlyLinks(t *testing.T) {
+	assertPaths(t, run(t, find.Find("/root", find.Fs{Fs: tree(t)}, find.TypeLink)), nil)
+	assertPaths(t, run(t, find.Find("/root/sub", find.Fs{Fs: tree(t)}, find.Type("d"))), []string{"/root/sub"})
+}

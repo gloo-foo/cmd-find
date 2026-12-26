@@ -1,70 +1,55 @@
 package command
 
 import (
+	gloo "github.com/gloo-foo/framework"
 	"github.com/spf13/afero"
 )
 
-// FindFs injects the filesystem a find run walks. Production omits it and the
-// real OS filesystem is used; tests pass FindFs{Fs: afero.NewMemMapFs()} for
-// hermetic, 100%-coverable runs. This is the dependency-injection seam for the
-// whole module.
-type FindFs struct{ Fs afero.Fs }
+// Option is one setting of [Find]. The options are [FindName], [FindType],
+// [FindMaxDepth] and [FindFs].
+type Option = gloo.Option[Settings]
 
-// FindName filters entries whose base name matches the glob pattern, GNU -name
-// style (filepath.Match). The empty pattern matches every entry.
+// FindName is the pattern of the last name of a path (-name), in the syntax of
+// [path.Match]. As in a shell, "[!a]" is the same as "[^a]". Default: each name.
 type FindName string
 
-// FindType restricts results to a single entry kind (GNU -type): "f" for
-// files, "d" for directories. Any other value imposes no restriction. Prefer
-// the FindTypeFile / FindTypeDir constants.
+// FindType is a kind of path (-type). Default: each kind.
 type FindType string
 
 const (
-	// FindTypeFile keeps only regular files (-type f).
+	// FindTypeFile selects regular files.
 	FindTypeFile FindType = "f"
-	// FindTypeDir keeps only directories (-type d).
+	// FindTypeDir selects directories.
 	FindTypeDir FindType = "d"
+	// FindTypeLink selects symbolic links.
+	FindTypeLink FindType = "l"
+	// findTypeAny is the default.
+	findTypeAny FindType = ""
 )
 
-// FindMaxDepth limits the walk to entries at most n levels below the root
-// (GNU -maxdepth). The root itself is depth 0.
-type FindMaxDepth int
+// FindMaxDepth is the largest number of steps below the root (-maxdepth). The root has
+// the depth 0. Default: no limit.
+type FindMaxDepth gloo.Depth
 
-// unlimitedDepth is the sentinel meaning "no depth limit".
-const unlimitedDepth FindMaxDepth = -1
+// FindFs is the filesystem of the tree. Default: the one of the operating system.
+type FindFs struct{ Fs afero.Fs }
 
-// flags holds the folded configuration of a find run. It is an immutable value
-// assembled by fold before the walk begins.
-type flags struct {
-	fs         afero.Fs
-	name       FindName
-	typeFilter FindType
-	maxDepth   FindMaxDepth
+// Settings is what the options of one [Find] call select.
+type Settings struct {
+	fs       afero.Fs
+	name     FindName
+	kind     FindType
+	maxDepth FindMaxDepth
 }
 
-// with folds one option value into the flag set. Values of any other type are
-// ignored: find's only positional argument is the root, taken separately.
-func (f flags) with(o any) flags {
-	switch v := o.(type) {
-	case FindFs:
-		f.fs = v.Fs
-	case FindName:
-		f.name = v
-	case FindType:
-		f.typeFilter = v
-	case FindMaxDepth:
-		f.maxDepth = v
-	}
-	return f
-}
+// Configure sets the pattern of the names.
+func (v FindName) Configure(s Settings) Settings { s.name = v.translated(); return s }
 
-// fold collapses the Find option values onto the defaults: the OS filesystem
-// and an unlimited walk depth (so FindMaxDepth(0) stays distinguishable from
-// "no -maxdepth given").
-func fold(opts []any) flags {
-	f := flags{fs: afero.NewOsFs(), maxDepth: unlimitedDepth}
-	for _, o := range opts {
-		f = f.with(o)
-	}
-	return f
-}
+// Configure sets the kind of the paths.
+func (v FindType) Configure(s Settings) Settings { s.kind = v; return s }
+
+// Configure sets the largest depth.
+func (v FindMaxDepth) Configure(s Settings) Settings { s.maxDepth = v; return s }
+
+// Configure sets the filesystem.
+func (v FindFs) Configure(s Settings) Settings { s.fs = v.Fs; return s }

@@ -20,6 +20,6 @@ func ExampleFind() {
 		panic(err)
 	}
 	// Output:
-	// main.go
-	// pkg/util.go
+	// ./main.go
+	// ./pkg/util.go
 }
